@@ -74,6 +74,19 @@ func main() {
 		electricityMapsZone = gridZone
 	}
 
+	wattTimeRegion := os.Getenv("WATTTIME_REGION")
+	if wattTimeRegion == "" {
+		wattTimeRegion = gridZone
+	}
+
+	effectiveZone := gridZone
+	switch *carbonSource {
+	case "electricitymaps":
+		effectiveZone = electricityMapsZone
+	case "watttime":
+		effectiveZone = wattTimeRegion
+	}
+
 	if *clusterName == "" {
 		*clusterName = os.Getenv("CLUSTER_NAME")
 	}
@@ -95,6 +108,8 @@ func main() {
 	defer cancel()
 
 	// --- Storage backend ---------------------------------------------------
+	// Default is "sqlite" once the SQLite backend is implemented; "memory" keeps
+	// the skeleton runnable without external dependencies.
 	backendName := os.Getenv("STORAGE_BACKEND")
 	if backendName == "" {
 		backendName = "memory"
@@ -139,13 +154,20 @@ func main() {
 			GridGCO2PerKWh:        *gridGCO2,
 			CarbonSource:          *carbonSource,
 			CostSource:            *costSource,
-			GridZone:              gridZone,
+			GridZone:              effectiveZone,
 		},
 	)
 
 	// --- Live grid carbon intensity ---------------------------------------
-	if *carbonSource == "electricitymaps" {
+	switch *carbonSource {
+	case "electricitymaps":
 		token := os.Getenv("ELECTRICITY_MAPS_API_TOKEN")
+		if electricityMapsZone == "" || token == "" {
+			log.Warn("electricitymaps carbon source enabled with incomplete config; static fallback will be used until configured",
+				zap.Bool("has_zone", electricityMapsZone != ""),
+				zap.Bool("has_token", token != ""),
+			)
+		}
 
 		provider := carbon.NewElectricityMapsClient(
 			electricityMapsZone,
@@ -168,20 +190,22 @@ func main() {
 			zap.String("provider", "electricitymaps"),
 			zap.String("grid_zone", electricityMapsZone),
 		)
-	}
 
-	if *carbonSource == "watttime" {
+	case "watttime":
 		username := os.Getenv("WATTTIME_USERNAME")
 		password := os.Getenv("WATTTIME_PASSWORD")
-		region := os.Getenv("WATTTIME_REGION")
-		if region == "" {
-			region = gridZone
+		if username == "" || password == "" || wattTimeRegion == "" {
+			log.Warn("watttime carbon source enabled with incomplete config; static fallback will be used until configured",
+				zap.Bool("has_username", username != ""),
+				zap.Bool("has_password", password != ""),
+				zap.Bool("has_region", wattTimeRegion != ""),
+			)
 		}
 
 		provider := carbon.NewWattTimeClient(
 			username,
 			password,
-			region,
+			wattTimeRegion,
 			nil,
 		)
 
@@ -198,7 +222,15 @@ func main() {
 
 		log.Info("live grid carbon intensity poller enabled",
 			zap.String("provider", "watttime"),
-			zap.String("region", region),
+			zap.String("region", wattTimeRegion),
+		)
+
+	case "static", "manual", "":
+		// Static fallback configured via --grid-gco2-per-kwh.
+
+	default:
+		log.Warn("unrecognized --carbon-source; using static fallback",
+			zap.String("carbon_source", *carbonSource),
 		)
 	}
 

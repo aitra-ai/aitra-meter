@@ -43,7 +43,7 @@ spec:
             - name: GRID_GCO2_PER_KWH
               value: {{ .Values.siteConfig.carbonIntensityFallback | quote }}
             - name: CARBON_SOURCE
-              value: {{ if and (or .Values.externalApis.electricityMaps.enabled .Values.externalApis.wattTime.enabled) (not .Values.airGapped.enabled) }}{{ .Values.siteConfig.carbonSource | quote }}{{ else }}"static"{{ end }}
+              value: {{ if and (not .Values.airGapped.enabled) (or (and (eq .Values.siteConfig.carbonSource "electricitymaps") .Values.externalApis.electricityMaps.enabled) (and (eq .Values.siteConfig.carbonSource "watttime") .Values.externalApis.wattTime.enabled)) }}{{ .Values.siteConfig.carbonSource | quote }}{{ else }}"static"{{ end }}
             # GRID_ZONE is used by both ElectricityMaps (zone=) and WattTime (region= fallback).
             - name: GRID_ZONE
               value: {{ .Values.siteConfig.gridZone | quote }}

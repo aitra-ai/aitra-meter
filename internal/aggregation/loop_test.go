@@ -648,7 +648,6 @@ func TestLoopAttributionMethodNeverEmpty(t *testing.T) {
 	}
 }
 
-
 // TestLoopLiveCarbonIntensity verifies that Loop properly queries the CarbonIntensitySource,
 // updates Prometheus metrics with the correct provider labels ("electricitymaps", "watttime"),
 // and falls back to "static" on provider error.
@@ -730,6 +729,42 @@ func TestLoopLiveCarbonIntensity(t *testing.T) {
 	}
 	if got := testutil.ToFloat64(metrics.GridIntensityGCO2PerKWh.WithLabelValues("US-CAL-CISO", "static")); got != 450.0 {
 		t.Errorf("expected static grid intensity 450.0, got %v", got)
+	}
+
+	// Verify stale "electricitymaps" and "watttime" series were deleted (only 1 series remains for this metric/model).
+	if count := testutil.CollectAndCount(metrics.GridIntensityGCO2PerKWh); count != 1 {
+		t.Errorf("expected 1 active GridIntensityGCO2PerKWh series after source transitions, got %d", count)
+	}
+
+	// 5. Zero gCO2/kWh from live provider must reset CO2PerTokenGrams to 0 (not freeze).
+	mockSrc.reading = carbon.Reading{
+		GCO2PerKWh: 0,
+		Source:     "electricitymaps",
+	}
+	if _, err := loop.ReportWindow(context.Background(), w); err != nil {
+		t.Fatalf("ReportWindow with 0 gCO2/kWh: %v", err)
+	}
+	if got := testutil.ToFloat64(metrics.CO2PerTokenGrams.WithLabelValues("prod", "chat", model, "h100", "electricitymaps")); got != 0 {
+		t.Errorf("expected co2_per_token = 0 when live intensity is 0, got %v", got)
+	}
+
+	// 6. Idle window must still refresh GridIntensityGCO2PerKWh.
+	mockSrc.reading = carbon.Reading{
+		GCO2PerKWh: 185.0,
+		Source:     "watttime",
+	}
+	idle := baseReport()
+	idle.Node = w.Node
+	idle.ModelName = model
+	idle.OutputTokens = 0
+	if _, err := loop.ReportWindow(context.Background(), idle); err != nil {
+		t.Fatalf("ReportWindow idle: %v", err)
+	}
+	if got := testutil.ToFloat64(metrics.GridIntensityGCO2PerKWh.WithLabelValues("US-CAL-CISO", "watttime")); got != 185.0 {
+		t.Errorf("expected idle window to update grid intensity to 185.0, got %v", got)
+	}
+	if count := testutil.CollectAndCount(metrics.GridIntensityGCO2PerKWh); count != 1 {
+		t.Errorf("expected 1 active GridIntensityGCO2PerKWh series after idle transition, got %d", count)
 	}
 }
 

@@ -203,16 +203,28 @@ func TestWattTimeFetchIndexFailure(t *testing.T) {
 }
 
 func TestWattTimeFetchMissingMOER(t *testing.T) {
-	server := wattTimeTestServer(t,
-		http.StatusOK, `{"token":"jwt-abc"}`,
-		http.StatusOK, `{"data":[],"meta":{}}`,
-	)
-	defer server.Close()
+	tests := []struct {
+		name string
+		body string
+	}{
+		{"empty data array", `{"data":[],"meta":{}}`},
+		{"null value", `{"data":[{"point_time":"2026-01-01T00:00:00+00:00","value":null}],"meta":{}}`},
+		{"missing value field", `{"data":[{"point_time":"2026-01-01T00:00:00+00:00"}],"meta":{}}`},
+	}
 
-	client := newWattTimeClientForTest(t, server)
-	_, err := client.Fetch(context.Background())
-	if err == nil {
-		t.Fatal("expected error for empty data array")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := wattTimeTestServer(t,
+				http.StatusOK, `{"token":"jwt-abc"}`,
+				http.StatusOK, tt.body,
+			)
+			defer server.Close()
+
+			client := newWattTimeClientForTest(t, server)
+			if _, err := client.Fetch(context.Background()); err == nil {
+				t.Fatalf("expected error for %s", tt.name)
+			}
+		})
 	}
 }
 

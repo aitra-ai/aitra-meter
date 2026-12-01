@@ -185,44 +185,75 @@ func TestManagerConcurrentAccess(t *testing.T) {
 	wg.Wait()
 }
 
-// TestManagerStartDoesNotBlock verifies that Start() returns immediately without
-// waiting for the first live API call to complete.
-// This prevents container startup from hanging when the carbon API is slow.
+// TestManagerStartDoesNotBlock verifies that Start() does not block cache
+// reads while the initial live API call is in flight, and transitions cleanly
+// from the static fallback to the live reading once Fetch completes.
 func TestManagerStartDoesNotBlock(t *testing.T) {
-	// Use a provider that takes 200ms to respond.
-	slow := &slowProvider{delay: 200 * time.Millisecond, value: 300, source: "electricitymaps"}
+	gate := make(chan struct{})
+	startedFetch := make(chan struct{})
+	slow := &gatedProvider{
+		gate:         gate,
+		startedFetch: startedFetch,
+		value:        300,
+		source:       "electricitymaps",
+	}
 
 	manager := NewManager(slow, 400, time.Hour, 0)
 
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		manager.Start(ctx)
+	}()
 
-	started := time.Now()
-	go manager.Start(ctx)
-	elapsed := time.Since(started)
-
-	// Start() must return in well under 100ms (much less than the provider delay).
-	if elapsed > 100*time.Millisecond {
-		t.Errorf("Start() blocked for %v, expected near-instant return", elapsed)
+	// Wait until the background Fetch is actually in flight and blocked.
+	select {
+	case <-startedFetch:
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for initial background Fetch to start")
 	}
 
-	// Immediately after Start(), the cache must still be readable (static fallback).
+	// While Fetch is blocked, Current() must immediately return the static fallback.
 	reading := manager.Current()
 	if reading.GCO2PerKWh != 400 || reading.Source != "static" {
-		t.Errorf("expected static fallback immediately after Start(), got %+v", reading)
+		t.Errorf("expected static fallback while Fetch is blocked, got %+v", reading)
+	}
+
+	// Unblock Fetch and verify Current() transitions to the live reading.
+	close(gate)
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		reading = manager.Current()
+		if reading.GCO2PerKWh == 300 && reading.Source == "electricitymaps" {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if reading.GCO2PerKWh != 300 || reading.Source != "electricitymaps" {
+		t.Errorf("expected live reading after Fetch unblocked, got %+v", reading)
+	}
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for Start() to exit after cancel")
 	}
 }
 
-type slowProvider struct {
-	delay  time.Duration
-	value  float64
-	source string
+type gatedProvider struct {
+	gate         <-chan struct{}
+	startedFetch chan<- struct{}
+	value        float64
+	source       string
 }
 
-func (p *slowProvider) Source() string { return p.source }
-func (p *slowProvider) Fetch(ctx context.Context) (float64, error) {
+func (p *gatedProvider) Source() string { return p.source }
+func (p *gatedProvider) Fetch(ctx context.Context) (float64, error) {
+	close(p.startedFetch)
 	select {
-	case <-time.After(p.delay):
+	case <-p.gate:
 		return p.value, nil
 	case <-ctx.Done():
 		return 0, ctx.Err()

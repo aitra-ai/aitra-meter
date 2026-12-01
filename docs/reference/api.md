@@ -152,7 +152,7 @@ Returns cluster-level aggregate metrics.
   "idle_power_watts": 312,
   "idle_ratio": 0.22,
   "throughput_tokens_per_sec": 7104,
-  "grid_intensity_gco2_kwh": 412,
+  "aitra_grid_intensity_gco2_per_kwh": 412,
   "carbon_source": "electricitymaps",
   "calibration_tier": "aitra_benchmark"
 }

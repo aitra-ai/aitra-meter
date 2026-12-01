@@ -75,7 +75,7 @@ Complete reference for all Helm values, CRD fields, and pod annotations.
 | `siteConfig.electricityCostPerKwh` | float | `0.12` | Electricity cost in USD per kWh |
 | `siteConfig.pue` | float | `1.35` | Power Usage Effectiveness — multiplier applied in chargeback views |
 | `siteConfig.carbonIntensityFallback` | int | `400` | Fallback grid carbon intensity in gCO₂/kWh when API unavailable |
-| `siteConfig.carbonSource` | string | `electricitymaps` | Carbon intensity source: `electricitymaps`, `watttime`, `manual` |
+| `siteConfig.carbonSource` | string | `electricitymaps` | Carbon intensity source: `electricitymaps`, `watttime`, `static`, `manual` |
 
 ### `externalApis`
 
@@ -127,7 +127,7 @@ Complete reference for all Helm values, CRD fields, and pod annotations.
 | `spec.electricityCostPerKwh` | float | required | Electricity cost in USD per kWh |
 | `spec.pue` | float | `1.0` | Power Usage Effectiveness multiplier |
 | `spec.carbonIntensityFallback` | float | required | gCO₂/kWh used when carbon API is unavailable |
-| `spec.carbonSource` | string | `manual` | `electricitymaps`, `watttime`, or `manual` |
+| `spec.carbonSource` | string | `manual` | `electricitymaps`, `watttime`, `static`, or `manual` |
 
 ---
 

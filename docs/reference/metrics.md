@@ -122,7 +122,7 @@ Metrics are exposed at:
 | `workload` | Workload type |
 | `model` | Model name |
 | `hardware` | GPU tier |
-| `carbon_source` | `electricitymaps`, `watttime`, `last_known`, or `manual` |
+| `carbon_source` | `electricitymaps`, `watttime`, `static`, or `manual` |
 
 ---
 

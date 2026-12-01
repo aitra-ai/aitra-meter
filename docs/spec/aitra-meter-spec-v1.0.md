@@ -275,7 +275,7 @@ spec:
   "attribution_method": "direct",
   "measurement_stable": true,
   "cv": 0.018,
-  "grid_intensity_gco2_kwh": 412,
+  "aitra_grid_intensity_gco2_per_kwh": 412,
   "carbon_source": "electricitymaps",
   "co2_per_token_grams": 0.0000355,
   "electricity_cost_per_kwh": 0.12,

@@ -2,15 +2,14 @@ package carbon
 
 import (
 	"context"
-	"encoding/json"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"math"
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -140,10 +139,6 @@ type WattTimeClient struct {
 	password   string
 	region     string
 	httpClient *http.Client
-
-	// mu guards cachedToken to allow safe concurrent access.
-	mu          sync.Mutex
-	cachedToken string
 }
 
 // NewWattTimeClient creates a WattTime API client.
@@ -173,8 +168,8 @@ type wattTimeLoginResponse struct {
 
 // wattTimeDataPoint is a single time-series entry from the v3 API.
 type wattTimeDataPoint struct {
-	PointTime string  `json:"point_time"`
-	Value     float64 `json:"value"`
+	PointTime string   `json:"point_time"`
+	Value     *float64 `json:"value"`
 }
 
 // wattTimeV3Response is the envelope for /v3/forecast and /v3/historical.
@@ -244,9 +239,6 @@ func (c *WattTimeClient) Fetch(ctx context.Context) (float64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("watttime authentication failed: %w", err)
 	}
-	c.mu.Lock()
-	c.cachedToken = token
-	c.mu.Unlock()
 
 	value, statusCode, err := c.fetchSignal(ctx, token)
 	if err != nil {
@@ -256,9 +248,6 @@ func (c *WattTimeClient) Fetch(ctx context.Context) (float64, error) {
 			if loginErr != nil {
 				return 0, fmt.Errorf("watttime re-authentication after 401 failed: %w", loginErr)
 			}
-			c.mu.Lock()
-			c.cachedToken = token
-			c.mu.Unlock()
 			value, _, err = c.fetchSignal(ctx, token)
 			if err != nil {
 				return 0, err
@@ -319,7 +308,11 @@ func (c *WattTimeClient) fetchSignal(ctx context.Context, token string) (float64
 		return 0, resp.StatusCode, fmt.Errorf("watttime forecast response has no data points")
 	}
 
-	moer := result.Data[0].Value
+	if result.Data[0].Value == nil {
+		return 0, resp.StatusCode, fmt.Errorf("watttime forecast response is missing value")
+	}
+
+	moer := *result.Data[0].Value
 	if math.IsNaN(moer) || math.IsInf(moer, 0) || moer < 0 {
 		return 0, resp.StatusCode, fmt.Errorf("watttime returned invalid MOER: %v", moer)
 	}

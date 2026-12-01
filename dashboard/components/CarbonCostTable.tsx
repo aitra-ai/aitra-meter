@@ -105,7 +105,7 @@ export function CarbonCostTable() {
         </div>
 
         <div>
-          <label className="mb-1 flex items-center gap-2 text-xs font-medium text-gray-500">
+          <div className="mb-1 flex items-center gap-2 text-xs font-medium text-gray-500">
             <span>Grid intensity (gCO₂/kWh)</span>
             <span className={`inline rounded px-1 py-0.5 text-xs font-medium ${SOURCE_BADGE[gridSource] ?? SOURCE_BADGE.live}`}>
               {gridSource}
@@ -127,7 +127,7 @@ export function CarbonCostTable() {
                 Override in UI
               </label>
             )}
-          </label>
+          </div>
           {isCustomOrFallback ? (
             <input
               type="number"
