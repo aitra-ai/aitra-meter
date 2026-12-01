@@ -356,12 +356,11 @@ func (l *Loop) observeGridIntensity() (float64, string) {
 			metrics.GridIntensityGCO2PerKWh.DeleteLabelValues(l.site.GridZone, l.lastGridSource)
 		}
 		l.lastGridSource = carbonSource
-		l.mu.Unlock()
-
 		metrics.GridIntensityGCO2PerKWh.WithLabelValues(
 			l.site.GridZone,
 			carbonSource,
 		).Set(carbonIntensity)
+		l.mu.Unlock()
 	}
 
 	return carbonIntensity, carbonSource
@@ -405,10 +404,9 @@ func (l *Loop) observeCostCarbon(
 			)
 		}
 		l.lastCO2Source[co2Key] = carbonSource
-		l.mu.Unlock()
-
 		metrics.CO2PerTokenGrams.WithLabelValues(
 			attr.Namespace, attr.Workload, w.ModelName, hw, carbonSource,
 		).Set(jpt / joulesPerKWh * carbonIntensity)
+		l.mu.Unlock()
 	}
 }
