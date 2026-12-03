@@ -2,10 +2,11 @@ package carbon
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"log"
 	"math"
-	"math/rand"
+	"math/big"
 	"sync"
 	"time"
 )
@@ -133,7 +134,9 @@ func (m *Manager) Start(ctx context.Context) {
 	for {
 		delay := m.interval
 		if m.jitter > 0 {
-			delay += time.Duration(rand.Int63n(int64(m.jitter) + 1))
+			if n, err := rand.Int(rand.Reader, big.NewInt(int64(m.jitter)+1)); err == nil {
+				delay += time.Duration(n.Int64())
+			}
 		}
 
 		timer := time.NewTimer(delay)
