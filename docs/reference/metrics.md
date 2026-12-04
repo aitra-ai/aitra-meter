@@ -122,7 +122,7 @@ Metrics are exposed at:
 | `workload` | Workload type |
 | `model` | Model name |
 | `hardware` | GPU tier |
-| `carbon_source` | `electricitymaps`, `watttime`, `static`, or `manual` |
+| `carbon_source` | `electricitymaps`, `watttime`, `last_known`, `static`, or `manual` |
 
 ---
 
@@ -212,7 +212,9 @@ Metrics are exposed at:
 | Label | Description |
 |---|---|
 | `zone` | ElectricityMaps zone identifier (e.g. `SG`) |
-| `carbon_source` | `electricitymaps`, `watttime`, `static`, or `manual` |
+| `carbon_source` | `electricitymaps`, `watttime`, `last_known`, `static`, or `manual` |
+
+> **Methodology note:** `watttime` reports **marginal** operating emissions rate (MOER), whereas `electricitymaps` reports **average (lifecycle)** grid carbon intensity. Both populate `aitra_grid_intensity_gco2_per_kwh` and `aitra_co2_per_token_grams`, so values are not directly comparable across sites using different providers — filter or group by `carbon_source` when comparing clusters. On a provider API failure, the poller retains the previous reading with `carbon_source="last_known"` for up to 3 hours before falling back to `static`.
 
 ---
 

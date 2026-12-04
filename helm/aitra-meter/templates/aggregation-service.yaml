@@ -33,7 +33,7 @@ spec:
             - name: CLUSTER_NAME
               value: {{ .Values.cluster.name | quote }}
             - name: STORAGE_BACKEND
-              value: sqlite
+              value: {{ .Values.storage.backend | default "sqlite" | quote }}
             - name: SQLITE_PATH
               value: {{ .Values.storage.config.path | default "/data/aitra.db" | quote }}
 
@@ -85,6 +85,13 @@ spec:
                   optional: true
             {{- end }}
 
+            {{- if .Values.otel.enabled }}
+            # Opt-in OTLP export of gen_ai.infrastructure.energy.* metrics.
+            - name: OTLP_ENDPOINT
+              value: {{ required "otel.endpoint is required when otel.enabled is true" .Values.otel.endpoint | quote }}
+            - name: OTLP_INSECURE
+              value: {{ .Values.otel.insecure | quote }}
+            {{- end }}
           ports:
             - name: metrics
               containerPort: {{ .Values.aggregationService.port }}
@@ -109,7 +116,13 @@ spec:
               port: metrics
             initialDelaySeconds: 5
             periodSeconds: 10
-
+          # Writable directory for the SQLite database; the image has no /data.
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          emptyDir: {}
 ---
 apiVersion: v1
 kind: Service

@@ -259,3 +259,110 @@ func (p *gatedProvider) Fetch(ctx context.Context) (float64, error) {
 		return 0, ctx.Err()
 	}
 }
+
+type flakyProvider struct {
+	mu     sync.Mutex
+	calls  int
+	fail   bool
+	value  float64
+	source string
+}
+
+func (p *flakyProvider) Source() string { return p.source }
+
+func (p *flakyProvider) Fetch(ctx context.Context) (float64, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.calls++
+	if p.fail {
+		return 0, errors.New("upstream 503")
+	}
+	return p.value, nil
+}
+
+func TestManagerLastKnownOnErrorWithinStaleLimit(t *testing.T) {
+	provider := &flakyProvider{value: 210, source: "electricitymaps"}
+	manager := NewManager(provider, 400, time.Hour, 0)
+
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	manager.now = func() time.Time { return now }
+
+	if err := manager.Refresh(context.Background()); err != nil {
+		t.Fatalf("initial Refresh() unexpected error: %v", err)
+	}
+
+	// Simulate an API failure 2 hours later (within 3h staleLimit).
+	provider.mu.Lock()
+	provider.fail = true
+	provider.mu.Unlock()
+	now = now.Add(2 * time.Hour)
+
+	if err := manager.Refresh(context.Background()); err == nil {
+		t.Fatal("expected Refresh() error when provider fails")
+	}
+
+	reading := manager.Current()
+	if reading.GCO2PerKWh != 210 || reading.Source != "last_known" {
+		t.Errorf("expected last_known (210), got %+v", reading)
+	}
+
+	// Advance past the 3h staleLimit and verify fallback transitions to static.
+	now = now.Add(2 * time.Hour)
+	if err := manager.Refresh(context.Background()); err == nil {
+		t.Fatal("expected Refresh() error when provider still fails")
+	}
+
+	reading = manager.Current()
+	if reading.GCO2PerKWh != 400 || reading.Source != "static" {
+		t.Errorf("expected static fallback (400) after staleLimit, got %+v", reading)
+	}
+}
+
+func TestManagerStartRetriesSoonerOnFailure(t *testing.T) {
+	provider := &flakyProvider{fail: true, value: 275, source: "electricitymaps"}
+	manager := NewManager(provider, 400, time.Hour, 0)
+	manager.retryInterval = 20 * time.Millisecond
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		manager.Start(ctx)
+	}()
+
+	// Wait for the initial failed fetch, then allow the retry to succeed.
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		provider.mu.Lock()
+		calls := provider.calls
+		provider.mu.Unlock()
+		if calls >= 1 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	provider.mu.Lock()
+	provider.fail = false
+	provider.mu.Unlock()
+
+	deadline = time.Now().Add(time.Second)
+	var reading Reading
+	for time.Now().Before(deadline) {
+		reading = manager.Current()
+		if reading.GCO2PerKWh == 275 && reading.Source == "electricitymaps" {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if reading.GCO2PerKWh != 275 || reading.Source != "electricitymaps" {
+		t.Errorf("expected retry to recover live reading (275), got %+v", reading)
+	}
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for Start() to exit")
+	}
+}

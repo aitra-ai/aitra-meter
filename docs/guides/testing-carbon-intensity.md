@@ -25,6 +25,8 @@ This guide documents all environment variables, CLI flags, Kubernetes/Helm setti
 | `WATTTIME_REGION` | Yes (or `GRID_ZONE`) | `"CAISO_NORTH"` | WattTime balancing-authority region (e.g., `CAISO_NORTH`, `PJM_DC`, `ERCOT_EASTTX`). |
 
 > **How it works:** WattTime JWT tokens expire after ~30 minutes. Since the poller runs hourly, the client re-authenticates at the start of every fetch cycle, retries once on HTTP `401`, and queries `/v3/forecast?horizon_hours=0` (`lbs_co2_per_mwh × 0.453592 = gCO2/kWh`).
+>
+> **Free plan limitation:** WattTime's free tier only provides MOER data for `CAISO_NORTH`. Other balancing-authority regions require a paid WattTime plan; querying another region on a free account will fail.
 
 ### Provider B: Electricity Maps (`--carbon-source=electricitymaps`)
 

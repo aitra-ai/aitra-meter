@@ -20,13 +20,17 @@ type Reading struct {
 
 // Manager maintains a thread-safe carbon intensity cache.
 type Manager struct {
-	provider Provider
-	fallback float64
-	interval time.Duration
-	jitter   time.Duration
+	provider      Provider
+	fallback      float64
+	interval      time.Duration
+	retryInterval time.Duration
+	staleLimit    time.Duration
+	jitter        time.Duration
+	now           func() time.Time
 
-	mu      sync.RWMutex
-	reading Reading
+	mu       sync.RWMutex
+	reading  Reading
+	lastGood Reading
 }
 
 // NewManager creates a carbon intensity manager.
@@ -49,11 +53,19 @@ func NewManager(
 		jitter = 0
 	}
 
+	retryInterval := 5 * time.Minute
+	if interval > 0 && interval < retryInterval {
+		retryInterval = interval
+	}
+
 	return &Manager{
-		provider: provider,
-		fallback: fallback,
-		interval: interval,
-		jitter:   jitter,
+		provider:      provider,
+		fallback:      fallback,
+		interval:      interval,
+		retryInterval: retryInterval,
+		staleLimit:    3 * time.Hour,
+		jitter:        jitter,
+		now:           time.Now,
 		reading: Reading{
 			GCO2PerKWh: fallback,
 			Source:     "static",
@@ -71,7 +83,8 @@ func (m *Manager) Current() Reading {
 }
 
 // Refresh fetches a new reading and updates the cache.
-// On failure, it switches to the configured static fallback.
+// On failure, it keeps the last good reading as "last_known" until staleLimit
+// expires, then falls back to the configured static value.
 func (m *Manager) Refresh(ctx context.Context) error {
 	if m.provider == nil {
 		err := fmt.Errorf("carbon intensity provider is not configured")
@@ -95,24 +108,46 @@ func (m *Manager) Refresh(ctx context.Context) error {
 		source = "live"
 	}
 
-	m.mu.Lock()
-	m.reading = Reading{
+	nowFn := m.now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	r := Reading{
 		GCO2PerKWh: value,
 		Source:     source,
-		UpdatedAt:  time.Now(),
+		UpdatedAt:  nowFn(),
 	}
+
+	m.mu.Lock()
+	m.reading = r
+	m.lastGood = r
 	m.mu.Unlock()
 
 	return nil
 }
 
-// setFallback updates the cache to use the static fallback.
+// setFallback preserves the last good reading as "last_known" if it is within
+// staleLimit; otherwise it updates the cache to use the static fallback.
 func (m *Manager) setFallback() {
+	nowFn := m.now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	now := nowFn()
+
 	m.mu.Lock()
-	m.reading = Reading{
-		GCO2PerKWh: m.fallback,
-		Source:     "static",
-		UpdatedAt:  time.Now(),
+	if !m.lastGood.UpdatedAt.IsZero() && m.staleLimit > 0 && now.Sub(m.lastGood.UpdatedAt) <= m.staleLimit {
+		m.reading = Reading{
+			GCO2PerKWh: m.lastGood.GCO2PerKWh,
+			Source:     "last_known",
+			UpdatedAt:  m.lastGood.UpdatedAt,
+		}
+	} else {
+		m.reading = Reading{
+			GCO2PerKWh: m.fallback,
+			Source:     "static",
+			UpdatedAt:  now,
+		}
 	}
 	m.mu.Unlock()
 }
@@ -125,16 +160,26 @@ func (m *Manager) setFallback() {
 func (m *Manager) Start(ctx context.Context) {
 	// Kick off the first poll asynchronously so the service starts up and
 	// passes /readyz before the first external API round-trip completes.
+	retrySignal := make(chan struct{}, 1)
 	go func() {
 		if err := m.Refresh(ctx); err != nil && ctx.Err() == nil {
-			log.Printf("carbon intensity initial refresh failed; using static fallback: %v", err)
+			log.Printf("carbon intensity initial refresh failed; using fallback: %v", err)
+			select {
+			case retrySignal <- struct{}{}:
+			default:
+			}
 		}
 	}()
 
+	nextDelay := m.interval
 	for {
-		delay := m.interval
+		delay := nextDelay
 		if m.jitter > 0 {
-			if n, err := rand.Int(rand.Reader, big.NewInt(int64(m.jitter)+1)); err == nil {
+			maxJitter := m.jitter
+			if delay > 0 && maxJitter > delay {
+				maxJitter = delay
+			}
+			if n, err := rand.Int(rand.Reader, big.NewInt(int64(maxJitter)+1)); err == nil {
 				delay += time.Duration(n.Int64())
 			}
 		}
@@ -151,9 +196,25 @@ func (m *Manager) Start(ctx context.Context) {
 			}
 			return
 
+		case <-retrySignal:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			if m.retryInterval > 0 {
+				nextDelay = m.retryInterval
+			}
+
 		case <-timer.C:
 			if err := m.Refresh(ctx); err != nil && ctx.Err() == nil {
-				log.Printf("carbon intensity refresh failed; using static fallback: %v", err)
+				log.Printf("carbon intensity refresh failed; using fallback: %v", err)
+				if m.retryInterval > 0 {
+					nextDelay = m.retryInterval
+				}
+			} else {
+				nextDelay = m.interval
 			}
 		}
 	}

@@ -16,6 +16,7 @@ const SOURCE_BADGE: Record<string, string> = {
   electricitymaps: "bg-green-100 text-green-800",
   watttime: "bg-green-100 text-green-800",
   static: "bg-yellow-100 text-yellow-800",
+  last_known: "bg-yellow-100 text-yellow-800",
   manual: "bg-yellow-100 text-yellow-800",
   operator_set: "bg-blue-100 text-blue-800",
   fallback: "bg-yellow-100 text-yellow-800",
