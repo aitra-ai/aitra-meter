@@ -366,3 +366,20 @@ func TestManagerStartRetriesSoonerOnFailure(t *testing.T) {
 		t.Fatal("timed out waiting for Start() to exit")
 	}
 }
+
+func TestManagerSetFallbackSource(t *testing.T) {
+	provider := &flakyProvider{fail: true, value: 250, source: "watttime"}
+	manager := NewManager(provider, 400, time.Hour, 0)
+	manager.SetFallbackSource("manual")
+
+	if got := manager.Current().Source; got != "manual" {
+		t.Fatalf("initial Source = %q, want %q", got, "manual")
+	}
+
+	if err := manager.Refresh(context.Background()); err == nil {
+		t.Fatal("expected Refresh() error when provider fails")
+	}
+	if got := manager.Current().Source; got != "manual" {
+		t.Fatalf("fallback Source = %q, want %q", got, "manual")
+	}
+}

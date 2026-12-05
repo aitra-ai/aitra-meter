@@ -2,12 +2,14 @@ package aggregation
 
 import (
 	"context"
+	"log"
 	"sync"
 	"time"
 
+	"github.com/aitra-ai/aitra-meter/internal/export/otlp"
+
 	measurementv1 "github.com/aitra-ai/aitra-meter/api/proto/measurement/v1"
 	"github.com/aitra-ai/aitra-meter/internal/aggregation/carbon"
-	"github.com/aitra-ai/aitra-meter/internal/export/otlp"
 	"github.com/aitra-ai/aitra-meter/internal/metrics"
 	"github.com/aitra-ai/aitra-meter/internal/model"
 	"github.com/aitra-ai/aitra-meter/internal/storage"
@@ -52,6 +54,7 @@ type Loop struct {
 	servingByNode  map[string]*servingTracker // key: node
 	lastGridSource string
 	lastCO2Source  map[string]string // key: ns+"\x00"+workload+"\x00"+model+"\x00"+hw -> carbon_source
+	warnNoZoneOnce sync.Once
 
 	// OTLPExporter is optional. When non-nil, each window is also emitted
 	// via OTLP to an OpenTelemetry Collector.
@@ -83,6 +86,11 @@ func NewLoop(
 // SetCarbonIntensitySource attaches the live carbon intensity cache.
 // Call this before starting the aggregation service.
 func (l *Loop) SetCarbonIntensitySource(source CarbonIntensitySource) {
+	if source != nil && (l.site.CarbonSource == "" || l.site.CarbonSource == "manual" || l.site.CarbonSource == "static") {
+		if setter, ok := source.(interface{ SetFallbackSource(string) }); ok {
+			setter.SetFallbackSource(l.site.carbonSourceLabel())
+		}
+	}
 	l.carbonIntensitySource = source
 }
 
@@ -149,6 +157,7 @@ func (l *Loop) ReportWindow(
 				// A model pod with zero tokens this window (loading, or loaded
 				// but quiet): keep its power visible under its own series.
 				// Not idle power — the pod holds those GPUs.
+				// One power series per model; dashboards sum the node's series for totals.
 				metrics.GPUPowerWatts.WithLabelValues(w.Node, w.ModelName).Set(w.PowerWatts)
 				metrics.GPUPowerWatts.DeleteLabelValues(w.Node, "all")
 			}
@@ -163,25 +172,20 @@ func (l *Loop) ReportWindow(
 			attr := l.resolver.Resolve(ctx, w.Node, w.ModelName)
 			hw := l.hardware.Hardware(ctx, w.Node)
 			cal := l.calibration.Lookup(w.ModelName, hw)
-
 			metrics.JPerToken.WithLabelValues(
 				attr.Namespace, attr.Workload, w.ModelName, hw,
 				attr.Precision, string(cal.Tier), string(attr.Method),
 			).Set(0)
-
 			metrics.TokensPerJoule.WithLabelValues(
 				attr.Namespace, attr.Workload, w.ModelName, hw,
 			).Set(0)
-
 			metrics.GPUUtilizationEfficiency.WithLabelValues(
 				attr.Namespace, attr.Workload, w.ModelName, hw,
 			).Set(0)
-
 			metrics.ModelEnergyPer1MTokens.WithLabelValues(
 				attr.Namespace, w.ModelName, hw, attr.Workload,
 			).Set(0)
 		}
-
 		return &measurementv1.WindowAck{Accepted: false}, nil
 	}
 
@@ -260,6 +264,7 @@ func (l *Loop) ReportWindow(
 			Set(cal.RefJPerToken)
 	}
 
+	// One power series per model; dashboards sum the node's series for totals.
 	metrics.GPUPowerWatts.WithLabelValues(w.Node, w.ModelName).Set(w.PowerWatts)
 	metrics.GPUPowerWatts.DeleteLabelValues(w.Node, "all")
 
@@ -291,7 +296,7 @@ func (l *Loop) ReportWindow(
 		EnergyProvider:    w.EnergyProvider,
 		InferenceProvider: w.InferenceProvider,
 	}
-	_ = l.writer.Write(ctx, rec)
+	_ = l.writer.Write(ctx, rec) // async writers never block; errors are logged by the writer
 
 	// --- OTLP export (optional) -------------------------------------------
 	if l.OTLPExporter != nil {
@@ -339,7 +344,11 @@ func (l *Loop) currentCarbon() (float64, string) {
 		carbonSource = reading.Source
 
 		if carbonSource == "" {
-			carbonSource = "static"
+			if l.site.CarbonSource == "" || l.site.CarbonSource == "manual" || l.site.CarbonSource == "static" {
+				carbonSource = l.site.carbonSourceLabel()
+			} else {
+				carbonSource = "static"
+			}
 		}
 	}
 	return carbonIntensity, carbonSource
@@ -361,20 +370,21 @@ func (l *Loop) observeGridIntensity() (float64, string) {
 			carbonSource,
 		).Set(carbonIntensity)
 		l.mu.Unlock()
+	} else if l.carbonIntensitySource != nil {
+		l.warnNoZoneOnce.Do(func() {
+			log.Printf("aitra_grid_intensity_gco2_per_kwh not emitted: GridZone is empty")
+		})
 	}
 
 	return carbonIntensity, carbonSource
 }
 
 // observeCostCarbon derives the cost and carbon metrics for a serving window.
-// When a live source is attached, it uses the cached reading. Otherwise,
-// it preserves the existing SiteParams-based manual configuration.
-func (l *Loop) observeCostCarbon(
-	attr Attribution,
-	w *measurementv1.WindowReport,
-	hw string,
-	jpt float64,
-) {
+// A factor left at zero disables its derivation, so the metric stays absent until
+// the site is configured. Cost per 1M tokens and carbon per token convert J→kWh
+// via joulesPerKWh; the tenant counter accrues this window's absolute energy cost.
+// When a live source is attached, it uses the cached reading instead of SiteParams.
+func (l *Loop) observeCostCarbon(attr Attribution, w *measurementv1.WindowReport, hw string, jpt float64) {
 	if l.site.ElectricityCostPerKWh > 0 {
 		costPerM := jpt / joulesPerKWh * l.site.ElectricityCostPerKWh * 1e6
 

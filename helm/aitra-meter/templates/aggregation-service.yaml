@@ -1,4 +1,5 @@
-
+{{- $dbPath := .Values.storage.config.path | default "/data/aitra.db" }}
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -35,7 +36,7 @@ spec:
             - name: STORAGE_BACKEND
               value: {{ .Values.storage.backend | default "sqlite" | quote }}
             - name: SQLITE_PATH
-              value: {{ .Values.storage.config.path | default "/data/aitra.db" | quote }}
+              value: {{ $dbPath | quote }}
 
             # Site cost/carbon factors.
             - name: ELECTRICITY_COST_PER_KWH

@@ -20,13 +20,14 @@ type Reading struct {
 
 // Manager maintains a thread-safe carbon intensity cache.
 type Manager struct {
-	provider      Provider
-	fallback      float64
-	interval      time.Duration
-	retryInterval time.Duration
-	staleLimit    time.Duration
-	jitter        time.Duration
-	now           func() time.Time
+	provider       Provider
+	fallback       float64
+	fallbackSource string
+	interval       time.Duration
+	retryInterval  time.Duration
+	staleLimit     time.Duration
+	jitter         time.Duration
+	now            func() time.Time
 
 	mu       sync.RWMutex
 	reading  Reading
@@ -58,20 +59,47 @@ func NewManager(
 		retryInterval = interval
 	}
 
+	nowFn := time.Now
 	return &Manager{
-		provider:      provider,
-		fallback:      fallback,
-		interval:      interval,
-		retryInterval: retryInterval,
-		staleLimit:    3 * time.Hour,
-		jitter:        jitter,
-		now:           time.Now,
+		provider:       provider,
+		fallback:       fallback,
+		fallbackSource: "static",
+		interval:       interval,
+		retryInterval:  retryInterval,
+		staleLimit:     3 * time.Hour,
+		jitter:         jitter,
+		now:            nowFn,
 		reading: Reading{
 			GCO2PerKWh: fallback,
 			Source:     "static",
-			UpdatedAt:  time.Now(),
+			UpdatedAt:  nowFn(),
 		},
 	}
+}
+
+// SetFallbackSource overrides the carbon_source label reported for initial and
+// stale fallback readings (defaults to "static").
+func (m *Manager) SetFallbackSource(source string) {
+	if source == "" {
+		return
+	}
+	m.mu.Lock()
+	prev := m.fallbackSource
+	if prev == "" {
+		prev = "static"
+	}
+	m.fallbackSource = source
+	if m.reading.Source == prev || m.reading.Source == "static" {
+		m.reading.Source = source
+	}
+	m.mu.Unlock()
+}
+
+func (m *Manager) fallbackSourceLabel() string {
+	if m.fallbackSource != "" {
+		return m.fallbackSource
+	}
+	return "static"
 }
 
 // Current returns a copy of the latest cached reading.
@@ -145,7 +173,7 @@ func (m *Manager) setFallback() {
 	} else {
 		m.reading = Reading{
 			GCO2PerKWh: m.fallback,
-			Source:     "static",
+			Source:     m.fallbackSourceLabel(),
 			UpdatedAt:  now,
 		}
 	}
