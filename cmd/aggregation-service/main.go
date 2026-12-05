@@ -23,6 +23,7 @@ import (
 
 	measurementv1 "github.com/aitra-ai/aitra-meter/api/proto/measurement/v1"
 	"github.com/aitra-ai/aitra-meter/internal/aggregation"
+	"github.com/aitra-ai/aitra-meter/internal/aggregation/carbon"
 	"github.com/aitra-ai/aitra-meter/internal/export/otlp"
 	k8slookup "github.com/aitra-ai/aitra-meter/internal/k8s"
 	"github.com/aitra-ai/aitra-meter/internal/storage"
@@ -41,11 +42,32 @@ func main() {
 	logLevel := flag.String("log-level", "info", "Log level: debug | info | warn | error")
 	otlpEndpoint := flag.String("otlp-endpoint", envStr("OTLP_ENDPOINT", ""), "OTLP gRPC endpoint (host:port, no scheme) for gen_ai.infrastructure.energy.* metric export (empty = off)")
 	otlpInsecure := flag.Bool("otlp-insecure", envBool("OTLP_INSECURE", false), "Disable TLS on the OTLP connection (for in-cluster collectors without TLS)")
+
 	costPerKWh := flag.Float64("electricity-cost-per-kwh", envFloat("ELECTRICITY_COST_PER_KWH", 0), "Electricity cost USD/kWh for cost derivation (0 = off)")
 	gridGCO2 := flag.Float64("grid-gco2-per-kwh", envFloat("GRID_GCO2_PER_KWH", 0), "Grid carbon intensity gCO2/kWh for carbon derivation (0 = off)")
 	carbonSource := flag.String("carbon-source", envStr("CARBON_SOURCE", "manual"), "carbon_source metric label")
 	costSource := flag.String("cost-source", envStr("COST_SOURCE", "manual"), "cost_source metric label")
+	gridZone := envStr("GRID_ZONE", "")
+	electricityMapsZoneFlag := flag.String("electricity-maps-zone", envStr("ELECTRICITY_MAPS_ZONE", gridZone), "ElectricityMaps grid zone identifier (e.g. US-CAL-CISO, IN-KA; defaults to GRID_ZONE)")
 	flag.Parse()
+
+	electricityMapsZone := *electricityMapsZoneFlag
+	if electricityMapsZone == "" {
+		electricityMapsZone = gridZone
+	}
+
+	wattTimeRegion := os.Getenv("WATTTIME_REGION")
+	if wattTimeRegion == "" {
+		wattTimeRegion = gridZone
+	}
+
+	effectiveZone := gridZone
+	switch *carbonSource {
+	case "electricitymaps":
+		effectiveZone = electricityMapsZone
+	case "watttime":
+		effectiveZone = wattTimeRegion
+	}
 
 	if *clusterName == "" {
 		*clusterName = os.Getenv("CLUSTER_NAME")
@@ -102,8 +124,85 @@ func main() {
 			GridGCO2PerKWh:        *gridGCO2,
 			CarbonSource:          *carbonSource,
 			CostSource:            *costSource,
+			GridZone:              effectiveZone,
 		},
 	)
+
+	// --- Live grid carbon intensity ---------------------------------------
+	switch *carbonSource {
+	case "electricitymaps":
+		token := os.Getenv("ELECTRICITY_MAPS_API_TOKEN")
+		if electricityMapsZone == "" || token == "" {
+			log.Warn("electricitymaps carbon source enabled with incomplete config; skipping live poller and using static fallback",
+				zap.Bool("has_zone", electricityMapsZone != ""),
+				zap.Bool("has_token", token != ""),
+			)
+		} else {
+			provider := carbon.NewElectricityMapsClient(
+				electricityMapsZone,
+				token,
+				nil,
+			)
+
+			carbonManager := carbon.NewManager(
+				provider,
+				*gridGCO2,
+				time.Hour,
+				5*time.Minute,
+			)
+
+			loop.SetCarbonIntensitySource(carbonManager)
+
+			go carbonManager.Start(ctx)
+
+			log.Info("live grid carbon intensity poller enabled",
+				zap.String("provider", "electricitymaps"),
+				zap.String("grid_zone", electricityMapsZone),
+			)
+		}
+
+	case "watttime":
+		username := os.Getenv("WATTTIME_USERNAME")
+		password := os.Getenv("WATTTIME_PASSWORD")
+		if username == "" || password == "" || wattTimeRegion == "" {
+			log.Warn("watttime carbon source enabled with incomplete config; skipping live poller and using static fallback",
+				zap.Bool("has_username", username != ""),
+				zap.Bool("has_password", password != ""),
+				zap.Bool("has_region", wattTimeRegion != ""),
+			)
+		} else {
+			provider := carbon.NewWattTimeClient(
+				username,
+				password,
+				wattTimeRegion,
+				nil,
+			)
+
+			carbonManager := carbon.NewManager(
+				provider,
+				*gridGCO2,
+				time.Hour,
+				5*time.Minute,
+			)
+
+			loop.SetCarbonIntensitySource(carbonManager)
+
+			go carbonManager.Start(ctx)
+
+			log.Info("live grid carbon intensity poller enabled",
+				zap.String("provider", "watttime"),
+				zap.String("region", wattTimeRegion),
+			)
+		}
+
+	case "static", "manual", "":
+		// Static fallback configured via --grid-gco2-per-kwh.
+
+	default:
+		log.Warn("unrecognized --carbon-source; using static fallback",
+			zap.String("carbon_source", *carbonSource),
+		)
+	}
 
 	// --- OTLP export (optional) --------------------------------------------
 	if err := attachOTLP(ctx, loop, otlp.Config{

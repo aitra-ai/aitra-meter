@@ -86,7 +86,7 @@ OTLP export of the `gen_ai.infrastructure.energy.*` metrics from the aggregation
 | `siteConfig.electricityCostPerKwh` | float | `0.12` | Electricity cost in USD per kWh |
 | `siteConfig.pue` | float | `1.35` | Power Usage Effectiveness — multiplier applied in chargeback views |
 | `siteConfig.carbonIntensityFallback` | int | `400` | Fallback grid carbon intensity in gCO₂/kWh when API unavailable |
-| `siteConfig.carbonSource` | string | `electricitymaps` | Carbon intensity source: `electricitymaps`, `watttime`, `manual` |
+| `siteConfig.carbonSource` | string | `electricitymaps` | Carbon intensity source: `electricitymaps`, `watttime`, `static`, `manual` |
 
 ### `externalApis`
 
@@ -95,7 +95,7 @@ OTLP export of the `gen_ai.infrastructure.energy.*` metrics from the aggregation
 | `externalApis.electricityMaps.enabled` | bool | `true` | Enable ElectricityMaps API integration |
 | `externalApis.electricityMaps.secretName` | string | `aitra-electricitymaps-token` | Secret containing the API token |
 | `externalApis.electricityMaps.secretKey` | string | `token` | Key within the secret |
-| `externalApis.wattTime.enabled` | bool | `false` | Enable WattTime API integration |
+| `externalApis.wattTime.enabled` | bool | `false` | Enable WattTime API integration (free plan supports `CAISO_NORTH` MOER only; other regions require a paid plan) |
 | `externalApis.openEI.enabled` | bool | `false` | Enable OpenEI electricity cost API |
 
 ### `airGapped`
@@ -138,7 +138,7 @@ OTLP export of the `gen_ai.infrastructure.energy.*` metrics from the aggregation
 | `spec.electricityCostPerKwh` | float | required | Electricity cost in USD per kWh |
 | `spec.pue` | float | `1.0` | Power Usage Effectiveness multiplier |
 | `spec.carbonIntensityFallback` | float | required | gCO₂/kWh used when carbon API is unavailable |
-| `spec.carbonSource` | string | `manual` | `electricitymaps`, `watttime`, or `manual` |
+| `spec.carbonSource` | string | `manual` | `electricitymaps`, `watttime`, `static`, or `manual` |
 
 ---
 

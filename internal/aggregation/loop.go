@@ -2,12 +2,14 @@ package aggregation
 
 import (
 	"context"
+	"log"
 	"sync"
 	"time"
 
 	"github.com/aitra-ai/aitra-meter/internal/export/otlp"
 
 	measurementv1 "github.com/aitra-ai/aitra-meter/api/proto/measurement/v1"
+	"github.com/aitra-ai/aitra-meter/internal/aggregation/carbon"
 	"github.com/aitra-ai/aitra-meter/internal/metrics"
 	"github.com/aitra-ai/aitra-meter/internal/model"
 	"github.com/aitra-ai/aitra-meter/internal/storage"
@@ -22,6 +24,11 @@ type MeasurementRecord = model.MeasurementRecord
 // tests use a stub.
 type NodeHardware interface {
 	Hardware(ctx context.Context, node string) string
+}
+
+// CarbonIntensitySource provides the latest cached carbon intensity.
+type CarbonIntensitySource interface {
+	Current() carbon.Reading
 }
 
 // Loop implements measurementv1.MeasurementServiceServer.
@@ -39,11 +46,15 @@ type Loop struct {
 	hardware    NodeHardware
 	writer      storage.RecordWriter
 
-	site SiteParams
+	site                  SiteParams
+	carbonIntensitySource CarbonIntensitySource
 
-	mu            sync.Mutex
-	cvByKey       map[string]*CVTracker      // key: node+"\x00"+modelName
-	servingByNode map[string]*servingTracker // key: node
+	mu             sync.Mutex
+	cvByKey        map[string]*CVTracker      // key: node+"\x00"+modelName
+	servingByNode  map[string]*servingTracker // key: node
+	lastGridSource string
+	lastCO2Source  map[string]string // key: ns+"\x00"+workload+"\x00"+model+"\x00"+hw -> carbon_source
+	warnNoZoneOnce sync.Once
 
 	// OTLPExporter is optional. When non-nil, each window is also emitted
 	// via OTLP to an OpenTelemetry Collector.
@@ -68,7 +79,19 @@ func NewLoop(
 		site:          site,
 		cvByKey:       make(map[string]*CVTracker),
 		servingByNode: make(map[string]*servingTracker),
+		lastCO2Source: make(map[string]string),
 	}
+}
+
+// SetCarbonIntensitySource attaches the live carbon intensity cache.
+// Call this before starting the aggregation service.
+func (l *Loop) SetCarbonIntensitySource(source CarbonIntensitySource) {
+	if source != nil && (l.site.CarbonSource == "" || l.site.CarbonSource == "manual" || l.site.CarbonSource == "static") {
+		if setter, ok := source.(interface{ SetFallbackSource(string) }); ok {
+			setter.SetFallbackSource(l.site.carbonSourceLabel())
+		}
+	}
+	l.carbonIntensitySource = source
 }
 
 // ReportWindow implements measurementv1.MeasurementServiceServer.
@@ -100,6 +123,7 @@ func (l *Loop) ReportWindow(
 			metrics.IdlePowerWatts.WithLabelValues(w.Node).Set(0)
 			metrics.GPUPowerWatts.DeleteLabelValues(w.Node, "idle")
 		}
+		l.observeGridIntensity()
 		return &measurementv1.WindowAck{Accepted: false}, nil
 	}
 
@@ -119,6 +143,7 @@ func (l *Loop) ReportWindow(
 	// Idle window: record idle power and stop. Idle windows are not counted in
 	// J/token; the agent sends them so idle power/time stays visible.
 	if !servingWindow {
+		l.observeGridIntensity()
 		if w.PowerWatts > 0 {
 			if w.ModelName == "" {
 				// Whole node idle (single-endpoint agent, or per-model agent
@@ -132,10 +157,12 @@ func (l *Loop) ReportWindow(
 				// A model pod with zero tokens this window (loading, or loaded
 				// but quiet): keep its power visible under its own series.
 				// Not idle power — the pod holds those GPUs.
+				// One power series per model; dashboards sum the node's series for totals.
 				metrics.GPUPowerWatts.WithLabelValues(w.Node, w.ModelName).Set(w.PowerWatts)
 				metrics.GPUPowerWatts.DeleteLabelValues(w.Node, "all")
 			}
 		}
+
 		// A quiet model's efficiency gauges read zero rather than freezing at
 		// the last serving window's value — dashboards must reflect the
 		// current state, and the boundary window when traffic stops is
@@ -197,6 +224,7 @@ func (l *Loop) ReportWindow(
 			attr.Namespace, attr.Workload, w.ModelName, hw,
 		).Set(1.0 / jpt)
 	}
+
 	if w.PowerWatts > 0 && w.OutputTokens > 0 {
 		// tokens/sec per watt: token delta / window duration / power
 		// WindowDuration is not in WindowReport; use a 30s default approximation.
@@ -245,6 +273,7 @@ func (l *Loop) ReportWindow(
 	if ts == 0 {
 		ts = time.Now().UnixMilli()
 	}
+
 	rec := MeasurementRecord{
 		TimestampUnixMs:   ts,
 		Cluster:           l.cluster,
@@ -275,6 +304,7 @@ func (l *Loop) ReportWindow(
 		if w.OutputTokens == 0 {
 			idleRatioVal = 1.0
 		}
+
 		l.OTLPExporter.RecordWindow(ctx, otlp.WindowAttrs{
 			Model:             w.ModelName,
 			InferenceProvider: w.InferenceProvider,
@@ -294,34 +324,99 @@ const joulesPerKWh = 3_600_000.0
 func (l *Loop) recordServing(node string, serving bool) float64 {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+
 	t, ok := l.servingByNode[node]
 	if !ok {
 		t = newServingTracker(DefaultServingWindowSize)
 		l.servingByNode[node] = t
 	}
+
 	return t.add(serving)
+}
+
+func (l *Loop) currentCarbon() (float64, string) {
+	carbonIntensity := l.site.GridGCO2PerKWh
+	carbonSource := l.site.carbonSourceLabel()
+
+	if l.carbonIntensitySource != nil {
+		reading := l.carbonIntensitySource.Current()
+		carbonIntensity = reading.GCO2PerKWh
+		carbonSource = reading.Source
+
+		if carbonSource == "" {
+			if l.site.CarbonSource == "" || l.site.CarbonSource == "manual" || l.site.CarbonSource == "static" {
+				carbonSource = l.site.carbonSourceLabel()
+			} else {
+				carbonSource = "static"
+			}
+		}
+	}
+	return carbonIntensity, carbonSource
+}
+
+// observeGridIntensity updates aitra_grid_intensity_gco2_per_kwh and removes
+// any stale carbon_source series if the source changed (e.g. static <-> live).
+func (l *Loop) observeGridIntensity() (float64, string) {
+	carbonIntensity, carbonSource := l.currentCarbon()
+
+	if l.site.GridZone != "" {
+		l.mu.Lock()
+		if l.lastGridSource != "" && l.lastGridSource != carbonSource {
+			metrics.GridIntensityGCO2PerKWh.DeleteLabelValues(l.site.GridZone, l.lastGridSource)
+		}
+		l.lastGridSource = carbonSource
+		metrics.GridIntensityGCO2PerKWh.WithLabelValues(
+			l.site.GridZone,
+			carbonSource,
+		).Set(carbonIntensity)
+		l.mu.Unlock()
+	} else if l.carbonIntensitySource != nil {
+		l.warnNoZoneOnce.Do(func() {
+			log.Printf("aitra_grid_intensity_gco2_per_kwh not emitted: GridZone is empty")
+		})
+	}
+
+	return carbonIntensity, carbonSource
 }
 
 // observeCostCarbon derives the cost and carbon metrics for a serving window.
 // A factor left at zero disables its derivation, so the metric stays absent until
 // the site is configured. Cost per 1M tokens and carbon per token convert J→kWh
 // via joulesPerKWh; the tenant counter accrues this window's absolute energy cost.
+// When a live source is attached, it uses the cached reading instead of SiteParams.
 func (l *Loop) observeCostCarbon(attr Attribution, w *measurementv1.WindowReport, hw string, jpt float64) {
 	if l.site.ElectricityCostPerKWh > 0 {
 		costPerM := jpt / joulesPerKWh * l.site.ElectricityCostPerKWh * 1e6
+
 		metrics.CostPerMillionTokensUSD.WithLabelValues(
 			attr.Namespace, attr.Workload, w.ModelName, hw, l.site.costSourceLabel(),
 		).Set(costPerM)
+
 		metrics.ModelCostPer1MTokensUSD.WithLabelValues(
 			attr.Namespace, w.ModelName, hw, attr.Workload,
 		).Set(costPerM)
+
 		metrics.TenantCostUSDTotal.WithLabelValues(
 			attr.Namespace, attr.Team, attr.CostCentre,
 		).Add(w.EnergyJoules / joulesPerKWh * l.site.ElectricityCostPerKWh)
 	}
-	if l.site.GridGCO2PerKWh > 0 {
+
+	carbonIntensity, carbonSource := l.observeGridIntensity()
+
+	// Emit CO2/token whenever a live carbon source is attached (including 0 gCO2/kWh)
+	// or static GridGCO2PerKWh is configured.
+	if l.carbonIntensitySource != nil || carbonIntensity > 0 {
+		co2Key := attr.Namespace + "\x00" + attr.Workload + "\x00" + w.ModelName + "\x00" + hw
+		l.mu.Lock()
+		if prevSource, ok := l.lastCO2Source[co2Key]; ok && prevSource != carbonSource {
+			metrics.CO2PerTokenGrams.DeleteLabelValues(
+				attr.Namespace, attr.Workload, w.ModelName, hw, prevSource,
+			)
+		}
+		l.lastCO2Source[co2Key] = carbonSource
 		metrics.CO2PerTokenGrams.WithLabelValues(
-			attr.Namespace, attr.Workload, w.ModelName, hw, l.site.carbonSourceLabel(),
-		).Set(jpt / joulesPerKWh * l.site.GridGCO2PerKWh)
+			attr.Namespace, attr.Workload, w.ModelName, hw, carbonSource,
+		).Set(jpt / joulesPerKWh * carbonIntensity)
+		l.mu.Unlock()
 	}
 }
