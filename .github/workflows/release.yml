@@ -74,10 +74,12 @@ jobs:
             ${{ env.IMAGE_PREFIX }}/dashboard:latest
 
       - name: Package Helm chart
+        env:
+          VERSION: ${{ steps.tag.outputs.VERSION }}
         run: |
           helm package helm/aitra-meter \
-            --version ${{ steps.tag.outputs.VERSION }} \
-            --app-version ${{ steps.tag.outputs.VERSION }}
+            --version "$VERSION" \
+            --app-version "$VERSION"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
@@ -88,6 +90,8 @@ jobs:
       # GitHub Pages serves the Helm repository from the gh-pages branch, which
       # is created by the first release.
       - name: Publish chart to the Helm repository
+        env:
+          VERSION: ${{ steps.tag.outputs.VERSION }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -102,5 +106,5 @@ jobs:
           cp index.yaml aitra-meter-*.tgz "$RUNNER_TEMP/gh-pages/"
           cd "$RUNNER_TEMP/gh-pages"
           git add index.yaml aitra-meter-*.tgz
-          git commit -m "Publish aitra-meter ${{ steps.tag.outputs.VERSION }}"
+          git commit -m "Publish aitra-meter $VERSION"
           git push origin HEAD:refs/heads/gh-pages

@@ -64,7 +64,8 @@ Complete reference for all Helm values, CRD fields, and pod annotations.
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `storage.backend` | string | `sqlite` | Storage backend. `sqlite` is the default embedded backend. |
-| `storage.config.path` | string | `/data/aitra.db` | Path to the SQLite database file. Mount a PersistentVolume at `/data` for durable storage. Pass `:memory:` for an ephemeral in-process store (tests only). |
+| `storage.config.path` | string | `/data/aitra.db` | Path to the SQLite database file. The chart mounts an `emptyDir` at the file's directory; mount a PersistentVolume there for durable storage. Pass `:memory:` for an ephemeral in-process store (tests only). |
+| `storage.sizeLimit` | string | `""` | Size limit for the `emptyDir` that holds the database (e.g. `1Gi`). Exceeding it evicts the pod and deletes the database. Empty = no limit. |
 
 ### `otel`
 
