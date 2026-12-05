@@ -165,6 +165,9 @@ storage:
   backend: sqlite
   config:
     path: /data/aitra.db
+  # Size limit for the emptyDir that holds the database, e.g. "1Gi".
+  # Exceeding it evicts the pod and deletes the database. Empty = no limit.
+  sizeLimit: ""
 
 # OpenTelemetry OTLP export — opt-in, default disabled.
 # When enabled, the aggregation service emits gen_ai.infrastructure.energy.*

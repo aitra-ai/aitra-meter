@@ -1,3 +1,4 @@
+{{- $dbPath := .Values.storage.config.path | default "/data/aitra.db" }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -35,7 +36,7 @@ spec:
             - name: STORAGE_BACKEND
               value: {{ .Values.storage.backend | default "sqlite" | quote }}
             - name: SQLITE_PATH
-              value: {{ .Values.storage.config.path | default "/data/aitra.db" | quote }}
+              value: {{ $dbPath | quote }}
             # Site cost/carbon factors for cost + carbon metric derivation (issue #40).
             - name: ELECTRICITY_COST_PER_KWH
               value: {{ .Values.siteConfig.electricityCostPerKwh | quote }}
@@ -71,13 +72,22 @@ spec:
               port: metrics
             initialDelaySeconds: 5
             periodSeconds: 10
-          # Writable directory for the SQLite database; the image has no /data.
+          {{- if isAbs $dbPath }}
+          # Writable directory for the SQLite database; the image does not provide one.
           volumeMounts:
             - name: data
-              mountPath: /data
+              mountPath: {{ dir $dbPath }}
+          {{- end }}
+      {{- if isAbs $dbPath }}
       volumes:
         - name: data
+          {{- if .Values.storage.sizeLimit }}
+          emptyDir:
+            sizeLimit: {{ .Values.storage.sizeLimit | quote }}
+          {{- else }}
           emptyDir: {}
+          {{- end }}
+      {{- end }}
 ---
 apiVersion: v1
 kind: Service
