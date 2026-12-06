@@ -42,6 +42,18 @@ func NewManager(
 	interval time.Duration,
 	jitter time.Duration,
 ) *Manager {
+	return NewManagerWithClock(provider, fallback, interval, jitter, time.Now)
+}
+
+// NewManagerWithClock creates a carbon intensity manager using the supplied
+// clock function (defaults to time.Now if nil).
+func NewManagerWithClock(
+	provider Provider,
+	fallback float64,
+	interval time.Duration,
+	jitter time.Duration,
+	nowFn func() time.Time,
+) *Manager {
 	if math.IsNaN(fallback) || math.IsInf(fallback, 0) || fallback < 0 {
 		fallback = 0
 	}
@@ -54,12 +66,15 @@ func NewManager(
 		jitter = 0
 	}
 
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+
 	retryInterval := 5 * time.Minute
 	if interval > 0 && interval < retryInterval {
 		retryInterval = interval
 	}
 
-	nowFn := time.Now
 	return &Manager{
 		provider:       provider,
 		fallback:       fallback,
@@ -102,12 +117,29 @@ func (m *Manager) fallbackSourceLabel() string {
 	return "static"
 }
 
-// Current returns a copy of the latest cached reading.
+// Current returns a copy of the latest cached reading, falling back to the
+// configured fallback reading if the cached value has exceeded staleLimit.
 func (m *Manager) Current() Reading {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+	nowFn := m.now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
 
-	return m.reading
+	m.mu.RLock()
+	r := m.reading
+	fallbackLabel := m.fallbackSourceLabel()
+	staleLimit := m.staleLimit
+	fallback := m.fallback
+	m.mu.RUnlock()
+
+	if r.Source != fallbackLabel && r.Source != "static" && staleLimit > 0 && !r.UpdatedAt.IsZero() && nowFn().Sub(r.UpdatedAt) > staleLimit {
+		return Reading{
+			GCO2PerKWh: fallback,
+			Source:     fallbackLabel,
+			UpdatedAt:  r.UpdatedAt,
+		}
+	}
+	return r
 }
 
 // Refresh fetches a new reading and updates the cache.

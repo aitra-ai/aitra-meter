@@ -383,3 +383,24 @@ func TestManagerSetFallbackSource(t *testing.T) {
 		t.Fatalf("fallback Source = %q, want %q", got, "manual")
 	}
 }
+
+func TestManagerCurrentChecksStaleLimitOnRead(t *testing.T) {
+	now := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
+	provider := &flakyProvider{value: 225, source: "electricitymaps"}
+	manager := NewManagerWithClock(provider, 400, time.Hour, 0, func() time.Time { return now })
+
+	if got := manager.Current().UpdatedAt; !got.Equal(now) {
+		t.Fatalf("initial UpdatedAt = %v, want %v", got, now)
+	}
+
+	if err := manager.Refresh(context.Background()); err != nil {
+		t.Fatalf("Refresh() unexpected error: %v", err)
+	}
+
+	// Advance past staleLimit (3h) without calling Refresh().
+	now = now.Add(4 * time.Hour)
+	reading := manager.Current()
+	if reading.GCO2PerKWh != 400 || reading.Source != "static" {
+		t.Errorf("expected Current() to fall back to static (400) after staleLimit, got %+v", reading)
+	}
+}

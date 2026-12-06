@@ -83,12 +83,19 @@ func NewLoop(
 	}
 }
 
+func (l *Loop) fallbackCarbonLabel() string {
+	if l.site.CarbonSource == "static" {
+		return "static"
+	}
+	return "manual"
+}
+
 // SetCarbonIntensitySource attaches the live carbon intensity cache.
 // Call this before starting the aggregation service.
 func (l *Loop) SetCarbonIntensitySource(source CarbonIntensitySource) {
-	if source != nil && (l.site.CarbonSource == "" || l.site.CarbonSource == "manual" || l.site.CarbonSource == "static") {
+	if source != nil {
 		if setter, ok := source.(interface{ SetFallbackSource(string) }); ok {
-			setter.SetFallbackSource(l.site.carbonSourceLabel())
+			setter.SetFallbackSource(l.fallbackCarbonLabel())
 		}
 	}
 	l.carbonIntensitySource = source
@@ -162,7 +169,6 @@ func (l *Loop) ReportWindow(
 				metrics.GPUPowerWatts.DeleteLabelValues(w.Node, "all")
 			}
 		}
-
 		// A quiet model's efficiency gauges read zero rather than freezing at
 		// the last serving window's value — dashboards must reflect the
 		// current state, and the boundary window when traffic stops is
@@ -224,7 +230,6 @@ func (l *Loop) ReportWindow(
 			attr.Namespace, attr.Workload, w.ModelName, hw,
 		).Set(1.0 / jpt)
 	}
-
 	if w.PowerWatts > 0 && w.OutputTokens > 0 {
 		// tokens/sec per watt: token delta / window duration / power
 		// WindowDuration is not in WindowReport; use a 30s default approximation.
@@ -273,7 +278,6 @@ func (l *Loop) ReportWindow(
 	if ts == 0 {
 		ts = time.Now().UnixMilli()
 	}
-
 	rec := MeasurementRecord{
 		TimestampUnixMs:   ts,
 		Cluster:           l.cluster,
@@ -304,7 +308,6 @@ func (l *Loop) ReportWindow(
 		if w.OutputTokens == 0 {
 			idleRatioVal = 1.0
 		}
-
 		l.OTLPExporter.RecordWindow(ctx, otlp.WindowAttrs{
 			Model:             w.ModelName,
 			InferenceProvider: w.InferenceProvider,
@@ -324,13 +327,11 @@ const joulesPerKWh = 3_600_000.0
 func (l *Loop) recordServing(node string, serving bool) float64 {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-
 	t, ok := l.servingByNode[node]
 	if !ok {
 		t = newServingTracker(DefaultServingWindowSize)
 		l.servingByNode[node] = t
 	}
-
 	return t.add(serving)
 }
 
@@ -344,11 +345,7 @@ func (l *Loop) currentCarbon() (float64, string) {
 		carbonSource = reading.Source
 
 		if carbonSource == "" {
-			if l.site.CarbonSource == "" || l.site.CarbonSource == "manual" || l.site.CarbonSource == "static" {
-				carbonSource = l.site.carbonSourceLabel()
-			} else {
-				carbonSource = "static"
-			}
+			carbonSource = l.fallbackCarbonLabel()
 		}
 	}
 	return carbonIntensity, carbonSource

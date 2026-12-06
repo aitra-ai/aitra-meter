@@ -5,6 +5,7 @@ import (
 	"math"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
@@ -774,4 +775,45 @@ type stubCarbonSource struct {
 
 func (s *stubCarbonSource) Current() carbon.Reading {
 	return s.reading
+}
+
+func TestLoopEmptyGridZoneAndFallbackLabel(t *testing.T) {
+	metrics.GridIntensityGCO2PerKWh.Reset()
+	metrics.CO2PerTokenGrams.Reset()
+
+	site := SiteParams{
+		GridGCO2PerKWh: 400,
+		CarbonSource:   "watttime",
+		GridZone:       "",
+	}
+	loop, _ := newTestLoopWithSite(
+		map[string]PodMeta{"node-1/m": {Namespace: "prod", Workload: "chat"}},
+		PolicyConfig{DefaultMethod: AttributionDirect}, nil, site,
+	)
+
+	mgr := carbon.NewManager(nil, 400, time.Hour, 0)
+	loop.SetCarbonIntensitySource(mgr)
+
+	// SetCarbonIntensitySource should configure Manager's fallback label to "manual"
+	// so live-provider fallbacks match the default carbon_source label.
+	if got := mgr.Current().Source; got != "manual" {
+		t.Fatalf("mgr.Current().Source = %q, want %q", got, "manual")
+	}
+
+	// Empty GridZone should not panic or emit GridIntensityGCO2PerKWh, while still
+	// emitting CO2PerTokenGrams with the fallback source.
+	w := baseReport()
+	w.Node = "node-1"
+	w.ModelName = "m"
+	w.EnergyJoules = 3600
+	w.OutputTokens = 100
+	if _, err := loop.ReportWindow(context.Background(), w); err != nil {
+		t.Fatalf("ReportWindow: %v", err)
+	}
+	if count := testutil.CollectAndCount(metrics.GridIntensityGCO2PerKWh); count != 0 {
+		t.Errorf("expected 0 GridIntensityGCO2PerKWh series with empty GridZone, got %d", count)
+	}
+	if got := testutil.ToFloat64(metrics.CO2PerTokenGrams.WithLabelValues("prod", "chat", "m", "h100", "manual")); got <= 0 {
+		t.Errorf("expected positive CO2PerTokenGrams with manual fallback, got %v", got)
+	}
 }

@@ -99,17 +99,14 @@ spec:
             - name: grpc
               containerPort: 9091
               protocol: TCP
-
           resources:
             {{- toYaml .Values.aggregationService.resources | nindent 12 }}
-
           livenessProbe:
             httpGet:
               path: /healthz
               port: metrics
             initialDelaySeconds: 10
             periodSeconds: 30
-
           readinessProbe:
             httpGet:
               path: /readyz
