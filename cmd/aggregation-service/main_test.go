@@ -225,3 +225,96 @@ func TestEnvBool(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveCarbonConfig(t *testing.T) {
+	cases := []struct {
+		name           string
+		source         string
+		gridZone       string
+		emZoneFlag     string
+		wtRegionEnv    string
+		emToken        string
+		wtUser         string
+		wtPass         string
+		wantZone       string
+		wantSource     string
+		wantPoller     bool
+		wantProvider   string
+		wantIncomplete string
+	}{
+		{
+			name:         "watttime uses region when GRID_ZONE is empty",
+			source:       "watttime",
+			wtRegionEnv:  "CAISO_NORTH",
+			wtUser:       "user",
+			wtPass:       "pass",
+			wantZone:     "CAISO_NORTH",
+			wantSource:   "watttime",
+			wantPoller:   true,
+			wantProvider: "watttime",
+		},
+		{
+			name:           "electricitymaps incomplete config falls back to static label",
+			source:         "electricitymaps",
+			wantZone:       "",
+			wantSource:     "static",
+			wantPoller:     false,
+			wantIncomplete: "incomplete_electricitymaps",
+		},
+		{
+			name:           "watttime missing password falls back to static label",
+			source:         "watttime",
+			wtRegionEnv:    "CAISO_NORTH",
+			wtUser:         "user",
+			wantZone:       "CAISO_NORTH",
+			wantSource:     "static",
+			wantPoller:     false,
+			wantIncomplete: "incomplete_watttime",
+		},
+		{
+			name:         "electricitymaps complete config uses flag over GRID_ZONE",
+			source:       "electricitymaps",
+			gridZone:     "DE",
+			emZoneFlag:   "US-CAL-CISO",
+			emToken:      "tok",
+			wantZone:     "US-CAL-CISO",
+			wantSource:   "electricitymaps",
+			wantPoller:   true,
+			wantProvider: "electricitymaps",
+		},
+		{
+			name:       "manual keeps manual label",
+			source:     "manual",
+			gridZone:   "SG",
+			wantZone:   "SG",
+			wantSource: "manual",
+		},
+		{
+			name:           "unrecognized source falls back to static",
+			source:         "bogus",
+			wantSource:     "static",
+			wantIncomplete: "unrecognized",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := resolveCarbonConfig(tc.source, tc.gridZone, tc.emZoneFlag, tc.wtRegionEnv, tc.emToken, tc.wtUser, tc.wtPass)
+			if got.effectiveZone != tc.wantZone {
+				t.Errorf("effectiveZone = %q, want %q", got.effectiveZone, tc.wantZone)
+			}
+			if got.effectiveCarbonSource != tc.wantSource {
+				t.Errorf("effectiveCarbonSource = %q, want %q", got.effectiveCarbonSource, tc.wantSource)
+			}
+			if got.pollerEnabled != tc.wantPoller {
+				t.Errorf("pollerEnabled = %v, want %v", got.pollerEnabled, tc.wantPoller)
+			}
+			if got.provider != tc.wantProvider {
+				t.Errorf("provider = %q, want %q", got.provider, tc.wantProvider)
+			}
+			if got.incompleteReason != tc.wantIncomplete {
+				t.Errorf("incompleteReason = %q, want %q", got.incompleteReason, tc.wantIncomplete)
+			}
+		})
+	}
+}

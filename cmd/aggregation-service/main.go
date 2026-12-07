@@ -23,6 +23,7 @@ import (
 
 	measurementv1 "github.com/aitra-ai/aitra-meter/api/proto/measurement/v1"
 	"github.com/aitra-ai/aitra-meter/internal/aggregation"
+	"github.com/aitra-ai/aitra-meter/internal/aggregation/carbon"
 	"github.com/aitra-ai/aitra-meter/internal/export/otlp"
 	k8slookup "github.com/aitra-ai/aitra-meter/internal/k8s"
 	"github.com/aitra-ai/aitra-meter/internal/storage"
@@ -41,11 +42,24 @@ func main() {
 	logLevel := flag.String("log-level", "info", "Log level: debug | info | warn | error")
 	otlpEndpoint := flag.String("otlp-endpoint", envStr("OTLP_ENDPOINT", ""), "OTLP gRPC endpoint (host:port, no scheme) for gen_ai.infrastructure.energy.* metric export (empty = off)")
 	otlpInsecure := flag.Bool("otlp-insecure", envBool("OTLP_INSECURE", false), "Disable TLS on the OTLP connection (for in-cluster collectors without TLS)")
+
 	costPerKWh := flag.Float64("electricity-cost-per-kwh", envFloat("ELECTRICITY_COST_PER_KWH", 0), "Electricity cost USD/kWh for cost derivation (0 = off)")
 	gridGCO2 := flag.Float64("grid-gco2-per-kwh", envFloat("GRID_GCO2_PER_KWH", 0), "Grid carbon intensity gCO2/kWh for carbon derivation (0 = off)")
 	carbonSource := flag.String("carbon-source", envStr("CARBON_SOURCE", "manual"), "carbon_source metric label")
 	costSource := flag.String("cost-source", envStr("COST_SOURCE", "manual"), "cost_source metric label")
+	gridZone := envStr("GRID_ZONE", "")
+	electricityMapsZoneFlag := flag.String("electricity-maps-zone", envStr("ELECTRICITY_MAPS_ZONE", gridZone), "ElectricityMaps grid zone identifier (e.g. US-CAL-CISO, IN-KA; defaults to GRID_ZONE)")
 	flag.Parse()
+
+	carbonCfg := resolveCarbonConfig(
+		*carbonSource,
+		gridZone,
+		*electricityMapsZoneFlag,
+		os.Getenv("WATTTIME_REGION"),
+		os.Getenv("ELECTRICITY_MAPS_API_TOKEN"),
+		os.Getenv("WATTTIME_USERNAME"),
+		os.Getenv("WATTTIME_PASSWORD"),
+	)
 
 	if *clusterName == "" {
 		*clusterName = os.Getenv("CLUSTER_NAME")
@@ -100,10 +114,48 @@ func main() {
 		aggregation.SiteParams{
 			ElectricityCostPerKWh: *costPerKWh,
 			GridGCO2PerKWh:        *gridGCO2,
-			CarbonSource:          *carbonSource,
+			CarbonSource:          carbonCfg.effectiveCarbonSource,
 			CostSource:            *costSource,
+			GridZone:              carbonCfg.effectiveZone,
 		},
 	)
+
+	// --- Live grid carbon intensity ---------------------------------------
+	switch {
+	case carbonCfg.pollerEnabled && carbonCfg.provider == "electricitymaps":
+		provider := carbon.NewElectricityMapsClient(carbonCfg.electricityMapsZone, carbonCfg.electricityMapsToken, nil)
+		carbonManager := carbon.NewManager(provider, *gridGCO2, time.Hour, 5*time.Minute)
+		loop.SetCarbonIntensitySource(carbonManager)
+		go carbonManager.Start(ctx)
+		log.Info("live grid carbon intensity poller enabled",
+			zap.String("provider", "electricitymaps"),
+			zap.String("grid_zone", carbonCfg.electricityMapsZone),
+		)
+	case carbonCfg.pollerEnabled && carbonCfg.provider == "watttime":
+		provider := carbon.NewWattTimeClient(carbonCfg.wattTimeUsername, carbonCfg.wattTimePassword, carbonCfg.wattTimeRegion, nil)
+		carbonManager := carbon.NewManager(provider, *gridGCO2, time.Hour, 5*time.Minute)
+		loop.SetCarbonIntensitySource(carbonManager)
+		go carbonManager.Start(ctx)
+		log.Info("live grid carbon intensity poller enabled",
+			zap.String("provider", "watttime"),
+			zap.String("region", carbonCfg.wattTimeRegion),
+		)
+	case carbonCfg.incompleteReason == "incomplete_electricitymaps":
+		log.Warn("electricitymaps carbon source enabled with incomplete config; skipping live poller and using static fallback",
+			zap.Bool("has_zone", carbonCfg.electricityMapsZone != ""),
+			zap.Bool("has_token", carbonCfg.electricityMapsToken != ""),
+		)
+	case carbonCfg.incompleteReason == "incomplete_watttime":
+		log.Warn("watttime carbon source enabled with incomplete config; skipping live poller and using static fallback",
+			zap.Bool("has_username", carbonCfg.wattTimeUsername != ""),
+			zap.Bool("has_password", carbonCfg.wattTimePassword != ""),
+			zap.Bool("has_region", carbonCfg.wattTimeRegion != ""),
+		)
+	case carbonCfg.incompleteReason == "unrecognized":
+		log.Warn("unrecognized --carbon-source; using static fallback",
+			zap.String("carbon_source", *carbonSource),
+		)
+	}
 
 	// --- OTLP export (optional) --------------------------------------------
 	if err := attachOTLP(ctx, loop, otlp.Config{
@@ -282,4 +334,68 @@ func buildK8sClient(kubeconfigPath string) (kubernetes.Interface, error) {
 		return nil, fmt.Errorf("kubernetes config: %w", err)
 	}
 	return kubernetes.NewForConfig(restCfg)
+}
+
+type carbonRuntimeConfig struct {
+	effectiveZone         string
+	effectiveCarbonSource string
+	pollerEnabled         bool
+	provider              string
+	electricityMapsZone   string
+	electricityMapsToken  string
+	wattTimeUsername      string
+	wattTimePassword      string
+	wattTimeRegion        string
+	incompleteReason      string
+}
+
+func resolveCarbonConfig(
+	requestedSource, gridZone, electricityMapsZoneFlag, wattTimeRegionEnv,
+	electricityMapsToken, wattTimeUsername, wattTimePassword string,
+) carbonRuntimeConfig {
+	emZone := electricityMapsZoneFlag
+	if emZone == "" {
+		emZone = gridZone
+	}
+	wtRegion := wattTimeRegionEnv
+	if wtRegion == "" {
+		wtRegion = gridZone
+	}
+
+	cfg := carbonRuntimeConfig{
+		effectiveZone:         gridZone,
+		effectiveCarbonSource: requestedSource,
+		electricityMapsZone:   emZone,
+		electricityMapsToken:  electricityMapsToken,
+		wattTimeUsername:      wattTimeUsername,
+		wattTimePassword:      wattTimePassword,
+		wattTimeRegion:        wtRegion,
+	}
+
+	switch requestedSource {
+	case "electricitymaps":
+		cfg.effectiveZone = emZone
+		if emZone == "" || electricityMapsToken == "" {
+			cfg.effectiveCarbonSource = "static"
+			cfg.incompleteReason = "incomplete_electricitymaps"
+			return cfg
+		}
+		cfg.pollerEnabled = true
+		cfg.provider = "electricitymaps"
+	case "watttime":
+		cfg.effectiveZone = wtRegion
+		if wtRegion == "" || wattTimeUsername == "" || wattTimePassword == "" {
+			cfg.effectiveCarbonSource = "static"
+			cfg.incompleteReason = "incomplete_watttime"
+			return cfg
+		}
+		cfg.pollerEnabled = true
+		cfg.provider = "watttime"
+	case "static", "manual", "":
+		// Static/manual fallback configured via --grid-gco2-per-kwh.
+	default:
+		cfg.effectiveCarbonSource = "static"
+		cfg.incompleteReason = "unrecognized"
+	}
+	return cfg
 }
