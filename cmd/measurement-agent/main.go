@@ -37,7 +37,7 @@ func main() {
 	nodeName := flag.String("node", "", "Kubernetes node name (defaults to NODE_NAME env var)")
 	windowSecs := flag.Int("window-seconds", 30, "Measurement window duration in seconds")
 	logLevel := flag.String("log-level", "info", "Log level: debug | info | warn | error")
-	inferenceEndpoint := flag.String("inference-endpoint", "", "Inference provider metrics URL (e.g. http://localhost:8000/metrics)")
+	inferenceEndpoint := flag.String("inference-endpoint", "", "Inference provider metrics URL, e.g. http://localhost:8000/metrics (defaults to INFERENCE_ENDPOINT env var)")
 	energyEndpoint := flag.String("energy-endpoint", "", "Energy provider endpoint URL for scrape-based providers (dcgm exporter /metrics URL, or the Prometheus base URL for kepler)")
 	perModel := flag.Bool("per-model", false, "Discover GPU pods on this node and report one window per model (requires a per-device energy provider such as dcgm)")
 	checkpointPath := flag.String("checkpoint-path", "", "kubelet device-plugin checkpoint path (per-model mode; defaults to "+agent.DefaultCheckpointPath+")")
@@ -116,8 +116,8 @@ func main() {
 	}
 
 	inferenceConfig := map[string]string{}
-	if *inferenceEndpoint != "" {
-		inferenceConfig["endpoint"] = *inferenceEndpoint
+	if endpoint := resolveInferenceEndpoint(*inferenceEndpoint); endpoint != "" {
+		inferenceConfig["endpoint"] = endpoint
 	}
 	inferenceProvider, err := provider.NewInference(*inferenceType, inferenceConfig)
 	if err != nil {
@@ -160,6 +160,17 @@ func newK8sClient(kubeconfigPath string) (kubernetes.Interface, error) {
 		return nil, fmt.Errorf("kubernetes config: %w", err)
 	}
 	return kubernetes.NewForConfig(restCfg)
+}
+
+// resolveInferenceEndpoint returns the inference provider metrics URL: the
+// --inference-endpoint flag when set, otherwise the INFERENCE_ENDPOINT
+// environment variable. The Helm chart passes
+// measurementAgent.inferenceProvider.config.endpoint through that variable.
+func resolveInferenceEndpoint(flagValue string) string {
+	if flagValue != "" {
+		return flagValue
+	}
+	return os.Getenv("INFERENCE_ENDPOINT")
 }
 
 // newMetricsMux returns the agent's HTTP endpoints: /metrics for Prometheus,
