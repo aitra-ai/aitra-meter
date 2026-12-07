@@ -1,0 +1,30 @@
+apiVersion: v1
+entries:
+  aitra-meter:
+  - apiVersion: v2
+    appVersion: v0.4.0-RC1
+    created: "2026-12-07T03:57:46.884521362Z"
+    description: Open-source Kubernetes-native AI inference efficiency measurement
+    digest: 8533de16353821d748de5f9a744a2cdd0057f6fc3b0feb0ffeea4ea4dac5c254
+    home: https://github.com/aitra-ai/aitra-meter
+    keywords:
+    - ai
+    - inference
+    - efficiency
+    - observability
+    - kubernetes
+    - gpu
+    - energy
+    maintainers:
+    - name: stevenphtan
+      url: https://github.com/stevenphtan
+    - name: skdwriting
+      url: https://github.com/skdwriting
+    name: aitra-meter
+    sources:
+    - https://github.com/aitra-ai/aitra-meter
+    type: application
+    urls:
+    - aitra-meter-v0.4.0-RC1.tgz
+    version: v0.4.0-RC1
+generated: "2026-12-07T03:57:46.883668087Z"
