@@ -7,6 +7,9 @@ on:
 
 env:
   IMAGE_PREFIX: ghcr.io/aitra-ai/aitra-meter
+  # GHCR links a pushed package to the repository named in this label, so the
+  # package shows up under the repo and can inherit its access settings.
+  OCI_SOURCE: ${{ github.server_url }}/${{ github.repository }}
 
 jobs:
   release:
@@ -48,6 +51,8 @@ jobs:
           tags: |
             ${{ env.IMAGE_PREFIX }}/measurement-agent:${{ steps.tag.outputs.VERSION }}
             ${{ env.IMAGE_PREFIX }}/measurement-agent:latest
+          labels: |
+            org.opencontainers.image.source=${{ env.OCI_SOURCE }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -60,6 +65,8 @@ jobs:
           tags: |
             ${{ env.IMAGE_PREFIX }}/aggregation-service:${{ steps.tag.outputs.VERSION }}
             ${{ env.IMAGE_PREFIX }}/aggregation-service:latest
+          labels: |
+            org.opencontainers.image.source=${{ env.OCI_SOURCE }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -72,6 +79,8 @@ jobs:
           tags: |
             ${{ env.IMAGE_PREFIX }}/dashboard:${{ steps.tag.outputs.VERSION }}
             ${{ env.IMAGE_PREFIX }}/dashboard:latest
+          labels: |
+            org.opencontainers.image.source=${{ env.OCI_SOURCE }}
 
       - name: Package Helm chart
         env:
